@@ -569,6 +569,39 @@ input[type="number"]::-webkit-outer-spin-button {
   }
 }
 
+/* ========== Фильтры истории ========== */
+.filter-tabs {
+  display: flex;
+  gap: 8px;
+  background: rgba(255, 240, 245, 0.12);
+  border: 1px solid rgba(255, 209, 220, 0.25);
+  border-radius: 999px;
+  padding: 5px;
+}
+
+.filter-tab {
+  flex: 1;
+  background: transparent;
+  border: none;
+  color: var(--pink-pastel);
+  font-family: inherit;
+  font-size: 0.88rem;
+  padding: 10px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.filter-tab.active {
+  background: linear-gradient(135deg, var(--pink-medium), var(--pink-dark));
+  color: white;
+  box-shadow: 0 4px 12px rgba(201, 120, 145, 0.35);
+}
+
+.filter-tab:hover:not(.active) {
+  background: rgba(255, 240, 245, 0.15);
+}
+
 /* ========== Скроллбар ========== */
 ::-webkit-scrollbar {
   width: 6px;

@@ -1,6 +1,7 @@
-/* ====================== DORA CREDIT ♡ — Логика (Этап 2) ====================== */
+/* ====================== DORA CREDIT ♡ — Логика (Этап 3) ====================== */
 
 const STORAGE_KEY = 'dora_credits';
+let currentHistoryFilter = 'all';
 
 // ---------- Навигация ----------
 const screens = document.querySelectorAll('.screen');
@@ -15,7 +16,6 @@ function showScreen(id) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  // Обновляем данные при переходе
   if (id === 'home') updateHomeScreen();
   if (id === 'debts') renderDebts();
   if (id === 'history') renderHistory();
@@ -40,7 +40,7 @@ function showToast(message, duration = 2500) {
   setTimeout(() => toast.classList.add('hidden'), duration);
 }
 
-// ---------- Работа с данными (localStorage) ----------
+// ---------- Работа с данными ----------
 function getCredits() {
   try {
     return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
@@ -65,17 +65,15 @@ function calculateDebt(amount, rate, startDateStr) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  // Количество полных прошедших суток
   const diffTime = today - start;
   const days = Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24)));
 
-  // Формула: Сумма × (1 + (Ставка/100)/365) ^ дни
   const dailyRate = (rate / 100) / 365;
   const debt = amount * Math.pow(1 + dailyRate, days);
 
   return {
     days,
-    debt: Math.round(debt * 100) / 100  // 2 знака после запятой
+    debt: Math.round(debt * 100) / 100
   };
 }
 
@@ -84,7 +82,9 @@ function formatMoney(num) {
 }
 
 function formatDate(dateStr) {
-  const [y, m, d] = dateStr.split('-');
+  if (!dateStr) return '—';
+  const part = dateStr.slice(0, 10);
+  const [y, m, d] = part.split('-');
   return `${d}.${m}.${y}`;
 }
 
@@ -114,11 +114,11 @@ if (dateInput) {
 document.getElementById('btn-create-credit')?.addEventListener('click', () => {
   const amountInput = document.getElementById('credit-amount');
   const rateInput = document.getElementById('credit-rate');
-  const dateInput = document.getElementById('credit-date');
+  const dateInputEl = document.getElementById('credit-date');
 
   const amount = parseFloat(amountInput.value);
   const rate = parseFloat(rateInput.value);
-  const startDate = dateInput.value;
+  const startDate = dateInputEl.value;
 
   if (!amount || amount <= 0) {
     showToast('Введи сумму кредита 🌸');
@@ -144,14 +144,13 @@ document.getElementById('btn-create-credit')?.addEventListener('click', () => {
   });
   saveCredits(credits);
 
-  // Очищаем форму
   amountInput.value = '';
   rateInput.value = '';
-  dateInput.value = new Date().toISOString().split('T')[0];
+  dateInputEl.value = new Date().toISOString().split('T')[0];
 
   showToast('✨ Кредит успешно создан!');
   updateHomeScreen();
-  setTimeout(() => showScreen('home'), 800);
+  setTimeout(() => showScreen('home'), 700);
 });
 
 // ---------- Мои долги ----------
@@ -176,6 +175,8 @@ function renderDebts() {
 
   container.innerHTML = credits.map(c => {
     const { days, debt } = calculateDebt(c.amount, c.rate, c.startDate);
+    const overpay = Math.round((debt - c.amount) * 100) / 100;
+
     return `
       <div class="credit-card" data-id="${c.id}">
         <div class="credit-card-top">
@@ -185,7 +186,8 @@ function renderDebts() {
         <div class="credit-card-details">
           <div>💰 Было: ${formatMoney(c.amount)}</div>
           <div>📈 Ставка: ${c.rate}% годовых</div>
-          <div>📅 С ${formatDate(c.startDate)} (${days} дн.)</div>
+          <div>📅 С ${formatDate(c.startDate)} · ${days} дн.</div>
+          <div>📊 Переплата: ${formatMoney(overpay)}</div>
         </div>
         <div class="credit-card-actions">
           <button class="btn-close" onclick="closeCredit('${c.id}')">Закрыть кредит</button>
@@ -196,13 +198,15 @@ function renderDebts() {
 
 // ---------- Закрытие кредита ----------
 function closeCredit(id) {
-  if (!confirm('Закрыть этот кредит? Он переместится в историю.')) return;
+  if (!confirm('Закрыть этот кредит?\\nОн переместится в историю.')) return;
 
   const credits = getCredits();
   const credit = credits.find(c => c.id === id);
   if (credit) {
     credit.status = 'closed';
     credit.closedAt = new Date().toISOString();
+    const { debt } = calculateDebt(credit.amount, credit.rate, credit.startDate);
+    credit.closedDebt = debt;
     saveCredits(credits);
     showToast('💔 Кредит закрыт');
     renderDebts();
@@ -210,62 +214,85 @@ function closeCredit(id) {
   }
 }
 
-// ---------- История ----------
+// ---------- История + фильтры ----------
+document.querySelectorAll('.filter-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.filter-tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    currentHistoryFilter = tab.dataset.filter;
+    renderHistory();
+  });
+});
+
 function renderHistory() {
   const container = document.getElementById('history-list');
-  const credits = getCredits();
+  let credits = getCredits();
+
+  if (currentHistoryFilter === 'active') {
+    credits = credits.filter(c => c.status === 'active');
+  } else if (currentHistoryFilter === 'closed') {
+    credits = credits.filter(c => c.status === 'closed');
+  }
+
+  credits.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
   if (credits.length === 0) {
+    const messages = {
+      all: '🎀 История пока пуста',
+      active: 'Нет активных кредитов',
+      closed: 'Нет закрытых кредитов'
+    };
     container.innerHTML = `
       <div class="empty-state">
-        <p>🎀 История пока пуста</p>
+        <p>${messages[currentHistoryFilter]}</p>
       </div>`;
     return;
   }
 
-  // Сортируем: сначала активные, потом закрытые
-  const sorted = [...credits].sort((a, b) => {
-    if (a.status === b.status) return new Date(b.createdAt) - new Date(a.createdAt);
-    return a.status === 'active' ? -1 : 1;
-  });
-
-  container.innerHTML = sorted.map(c => {
-    const { days, debt } = calculateDebt(c.amount, c.rate, c.startDate);
+  container.innerHTML = credits.map(c => {
     const isClosed = c.status === 'closed';
+    const { days, debt } = calculateDebt(c.amount, c.rate, c.startDate);
+    const displayDebt = isClosed && c.closedDebt ? c.closedDebt : debt;
+    const overpay = Math.round((displayDebt - c.amount) * 100) / 100;
 
     return `
       <div class="credit-card">
         <div class="credit-card-top">
-          <div class="credit-card-amount">${formatMoney(isClosed ? c.amount : debt)}</div>
+          <div class="credit-card-amount">${formatMoney(displayDebt)}</div>
           <span class="credit-card-status ${isClosed ? 'closed' : ''}">
             ${isClosed ? 'Закрыт' : 'Активен'}
           </span>
         </div>
         <div class="credit-card-details">
           <div>💰 Сумма: ${formatMoney(c.amount)}</div>
-          <div>📈 Ставка: ${c.rate}%</div>
-          <div>📅 С ${formatDate(c.startDate)} (${days} дн.)</div>
-          ${isClosed ? `<div>✅ Закрыт: ${formatDate(c.closedAt.slice(0, 10))}</div>` : ''}
+          <div>📈 Ставка: ${c.rate}% годовых</div>
+          <div>📅 С ${formatDate(c.startDate)} · ${days} дн.</div>
+          <div>📊 Переплата: ${formatMoney(overpay)}</div>
+          ${isClosed ? `<div>✅ Закрыт: ${formatDate(c.closedAt)}</div>` : ''}
         </div>
-        ${isClosed ? `
-          <div class="credit-card-actions">
-            <button class="btn-delete" onclick="deleteCredit('${c.id}')">Удалить</button>
-          </div>` : ''}
+        <div class="credit-card-actions">
+          ${!isClosed ? `
+            <button class="btn-close" onclick="closeCredit('${c.id}')">Закрыть</button>
+          ` : ''}
+          <button class="btn-delete" onclick="deleteCredit('${c.id}')">Удалить</button>
+        </div>
       </div>`;
   }).join('');
 }
 
 function deleteCredit(id) {
-  if (!confirm('Удалить этот кредит из истории навсегда?')) return;
+  if (!confirm('Удалить этот кредит навсегда?\\nЭто действие нельзя отменить.')) return;
 
   let credits = getCredits();
   credits = credits.filter(c => c.id !== id);
   saveCredits(credits);
   showToast('🗑 Кредит удалён');
   renderHistory();
+  updateHomeScreen();
+  renderDebts();
 }
 
-// ---------- Настройки (заглушки пока) ----------
+// ---------- Настройки ----------
 document.getElementById('btn-sync')?.addEventListener('click', () => {
   showToast('🔄 Синхронизация появится на Этапе 6');
 });
@@ -303,11 +330,16 @@ document.getElementById('import-file')?.addEventListener('change', (e) => {
 });
 
 document.getElementById('btn-clear-history')?.addEventListener('click', () => {
-  if (!confirm('Удалить все закрытые кредиты из истории?')) return;
+  const closed = getCredits().filter(c => c.status === 'closed');
+  if (closed.length === 0) {
+    showToast('Нет закрытых кредитов для удаления');
+    return;
+  }
+  if (!confirm(`Удалить все закрытые кредиты (${closed.length} шт.)?\\nЭто действие нельзя отменить.`)) return;
 
-  let credits = getCredits().filter(c => c.status === 'active');
+  const credits = getCredits().filter(c => c.status === 'active');
   saveCredits(credits);
-  showToast('🗑 История очищена');
+  showToast('🗑 История закрытых очищена');
   renderHistory();
 });
 
@@ -315,7 +347,7 @@ document.getElementById('btn-clear-history')?.addEventListener('click', () => {
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js')
-      .then(reg => console.log('SW зарегистрирован'))
+      .then(() => console.log('SW зарегистрирован'))
       .catch(err => console.log('SW ошибка:', err));
   });
 }
@@ -323,4 +355,4 @@ if ('serviceWorker' in navigator) {
 // ---------- Запуск ----------
 updateHomeScreen();
 console.log('%cDORA CREDIT ♡', 'color: #EAA4B8; font-size: 20px; font-weight: bold;');
-console.log('%cЭтап 2: Кредиты и проценты работают ✨', 'color: #FFD1DC;');
+console.log('%cЭтап 3: История, закрытие и удаление ✨', 'color: #FFD1DC;');
