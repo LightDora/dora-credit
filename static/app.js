@@ -1,17 +1,20 @@
-/* ====================== DORA CREDIT ♡ — Логика (Этап 4) ====================== */
-/* IndexedDB + полноценная автономная работа */
+/* ====================== DORA CREDIT ♡ — Логика (Этап 5) ====================== */
+/* Авторизация + IndexedDB + серверная база */
 
 const DB_NAME = 'DoraCreditDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'credits';
+const TOKEN_KEY = 'dora_token';
+const USER_KEY = 'dora_user';
+
 let currentHistoryFilter = 'all';
 let db = null;
+let currentUser = null;
 
 // ---------- IndexedDB ----------
 function openDB() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-
     request.onupgradeneeded = (event) => {
       const database = event.target.result;
       if (!database.objectStoreNames.contains(STORE_NAME)) {
@@ -20,16 +23,11 @@ function openDB() {
         store.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
-
     request.onsuccess = (event) => {
       db = event.target.result;
       resolve(db);
     };
-
-    request.onerror = (event) => {
-      console.error('IndexedDB error:', event.target.error);
-      reject(event.target.error);
-    };
+    request.onerror = (event) => reject(event.target.error);
   });
 }
 
@@ -39,67 +37,144 @@ function getAllCredits() {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
     const request = store.getAll();
-
     request.onsuccess = () => resolve(request.result || []);
     request.onerror = () => reject(request.error);
   });
 }
 
-function saveCredit(credit) {
+function saveCreditLocal(credit) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
     const request = store.put(credit);
-
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
 
-function deleteCreditById(id) {
+function deleteCreditLocal(id) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
     const request = store.delete(id);
-
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
 }
 
-function clearClosedCredits() {
-  return getAllCredits().then(credits => {
-    const active = credits.filter(c => c.status === 'active');
-    return Promise.all(
-      credits
-        .filter(c => c.status === 'closed')
-        .map(c => deleteCreditById(c.id))
-    ).then(() => active);
+function clearAllLocalCredits() {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.clear();
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
   });
 }
 
-// Миграция из localStorage (если были старые данные)
-async function migrateFromLocalStorage() {
+// ---------- API ----------
+function getToken() {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+function authHeaders() {
+  const token = getToken();
+  return token ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
+}
+
+async function api(method, path, body = null) {
+  const opts = { method, headers: authHeaders() };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || 'Ошибка сервера');
+  return data;
+}
+
+// ---------- Авторизация ----------
+function showAuth() {
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  document.getElementById('screen-auth').classList.add('active');
+}
+
+function showApp() {
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  document.getElementById('screen-home').classList.add('active');
+  const badge = document.getElementById('user-badge');
+  if (badge && currentUser) badge.textContent = `👤 ${currentUser.username}`;
+  updateHomeScreen();
+}
+
+// Переключение вкладок Вход / Регистрация
+document.querySelectorAll('.auth-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.auth-tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    const mode = tab.dataset.auth;
+    document.getElementById('auth-login').classList.toggle('hidden', mode !== 'login');
+    document.getElementById('auth-register').classList.toggle('hidden', mode !== 'register');
+  });
+});
+
+document.getElementById('btn-login')?.addEventListener('click', async () => {
+  const username = document.getElementById('login-username').value.trim();
+  const password = document.getElementById('login-password').value;
+  if (!username || !password) {
+    showToast('Введи логин и пароль');
+    return;
+  }
   try {
-    const old = localStorage.getItem('dora_credits');
-    if (!old) return;
+    const data = await api('POST', '/api/login', { username, password });
+    localStorage.setItem(TOKEN_KEY, data.token);
+    localStorage.setItem(USER_KEY, JSON.stringify({ username: data.username, user_id: data.user_id }));
+    currentUser = { username: data.username, user_id: data.user_id };
+    showToast('Добро пожаловать! 💕');
+    await loadCreditsFromServer();
+    showApp();
+  } catch (err) {
+    showToast(err.message || 'Ошибка входа');
+  }
+});
 
-    const data = JSON.parse(old);
-    if (!Array.isArray(data) || data.length === 0) return;
+document.getElementById('btn-register')?.addEventListener('click', async () => {
+  const username = document.getElementById('reg-username').value.trim();
+  const password = document.getElementById('reg-password').value;
+  if (!username || !password) {
+    showToast('Введи логин и пароль');
+    return;
+  }
+  try {
+    const data = await api('POST', '/api/register', { username, password });
+    localStorage.setItem(TOKEN_KEY, data.token);
+    localStorage.setItem(USER_KEY, JSON.stringify({ username: data.username, user_id: data.user_id }));
+    currentUser = { username: data.username, user_id: data.user_id };
+    showToast('Аккаунт создан! ✨');
+    showApp();
+  } catch (err) {
+    showToast(err.message || 'Ошибка регистрации');
+  }
+});
 
-    const existing = await getAllCredits();
-    if (existing.length > 0) {
-      localStorage.removeItem('dora_credits');
-      return;
+document.getElementById('btn-logout')?.addEventListener('click', async () => {
+  if (!confirm('Выйти из аккаунта?')) return;
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+  currentUser = null;
+  await clearAllLocalCredits();
+  showToast('Вы вышли');
+  showAuth();
+});
+
+// Загрузка кредитов с сервера в IndexedDB
+async function loadCreditsFromServer() {
+  try {
+    const credits = await api('GET', '/api/credits');
+    await clearAllLocalCredits();
+    for (const c of credits) {
+      await saveCreditLocal(c);
     }
-
-    for (const credit of data) {
-      await saveCredit(credit);
-    }
-    localStorage.removeItem('dora_credits');
-    console.log('Миграция из localStorage выполнена:', data.length);
-  } catch (e) {
-    console.warn('Ошибка миграции:', e);
+  } catch (err) {
+    console.warn('Не удалось загрузить с сервера:', err.message);
   }
 }
 
@@ -115,7 +190,6 @@ function showScreen(id) {
     target.classList.add('active');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
-
   if (id === 'home') updateHomeScreen();
   if (id === 'debts') renderDebts();
   if (id === 'history') renderHistory();
@@ -148,20 +222,12 @@ function generateId() {
 function calculateDebt(amount, rate, startDateStr) {
   const start = new Date(startDateStr);
   start.setHours(0, 0, 0, 0);
-
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-
-  const diffTime = today - start;
-  const days = Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24)));
-
+  const days = Math.max(0, Math.floor((today - start) / (1000 * 60 * 60 * 24)));
   const dailyRate = (rate / 100) / 365;
   const debt = amount * Math.pow(1 + dailyRate, days);
-
-  return {
-    days,
-    debt: Math.round(debt * 100) / 100
-  };
+  return { days, debt: Math.round(debt * 100) / 100 };
 }
 
 function formatMoney(num) {
@@ -179,12 +245,7 @@ function formatDate(dateStr) {
 async function updateHomeScreen() {
   const credits = (await getAllCredits()).filter(c => c.status === 'active');
   let total = 0;
-
-  credits.forEach(c => {
-    const { debt } = calculateDebt(c.amount, c.rate, c.startDate);
-    total += debt;
-  });
-
+  credits.forEach(c => { total += calculateDebt(c.amount, c.rate, c.startDate).debt; });
   document.getElementById('total-debt').textContent = formatMoney(total);
   document.getElementById('active-count').textContent =
     credits.length === 0 ? '0 активных кредитов' :
@@ -194,9 +255,7 @@ async function updateHomeScreen() {
 
 // ---------- Создание кредита ----------
 const dateInput = document.getElementById('credit-date');
-if (dateInput) {
-  dateInput.value = new Date().toISOString().split('T')[0];
-}
+if (dateInput) dateInput.value = new Date().toISOString().split('T')[0];
 
 document.getElementById('btn-create-credit')?.addEventListener('click', async () => {
   const amountInput = document.getElementById('credit-amount');
@@ -207,30 +266,27 @@ document.getElementById('btn-create-credit')?.addEventListener('click', async ()
   const rate = parseFloat(rateInput.value);
   const startDate = dateInputEl.value;
 
-  if (!amount || amount <= 0) {
-    showToast('Введи сумму кредита 🌸');
-    return;
-  }
-  if (isNaN(rate) || rate < 0) {
-    showToast('Введи процентную ставку 🌸');
-    return;
-  }
-  if (!startDate) {
-    showToast('Выбери дату 🌸');
-    return;
-  }
+  if (!amount || amount <= 0) { showToast('Введи сумму кредита 🌸'); return; }
+  if (isNaN(rate) || rate < 0) { showToast('Введи процентную ставку 🌸'); return; }
+  if (!startDate) { showToast('Выбери дату 🌸'); return; }
 
+  const now = new Date().toISOString();
   const credit = {
     id: generateId(),
-    amount: amount,
-    rate: rate,
-    startDate: startDate,
+    amount, rate, startDate,
     status: 'active',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
+    createdAt: now,
+    updatedAt: now
   };
 
-  await saveCredit(credit);
+  await saveCreditLocal(credit);
+
+  // Пытаемся сохранить на сервер
+  try {
+    await api('POST', '/api/credits', credit);
+  } catch (err) {
+    console.warn('Сервер недоступен, сохранено локально');
+  }
 
   amountInput.value = '';
   rateInput.value = '';
@@ -245,28 +301,20 @@ document.getElementById('btn-create-credit')?.addEventListener('click', async ()
 async function renderDebts() {
   const container = document.getElementById('debts-list');
   const credits = (await getAllCredits()).filter(c => c.status === 'active');
-
   let total = 0;
-  credits.forEach(c => {
-    total += calculateDebt(c.amount, c.rate, c.startDate).debt;
-  });
+  credits.forEach(c => { total += calculateDebt(c.amount, c.rate, c.startDate).debt; });
   document.getElementById('debts-total').textContent = formatMoney(total);
 
   if (credits.length === 0) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <p>🌸 Пока нет активных кредитов</p>
-        <p class="empty-hint">Нажми «Взять денежки», чтобы добавить первый</p>
-      </div>`;
+    container.innerHTML = `<div class="empty-state"><p>🌸 Пока нет активных кредитов</p><p class="empty-hint">Нажми «Взять денежки», чтобы добавить первый</p></div>`;
     return;
   }
 
   container.innerHTML = credits.map(c => {
     const { days, debt } = calculateDebt(c.amount, c.rate, c.startDate);
     const overpay = Math.round((debt - c.amount) * 100) / 100;
-
     return `
-      <div class="credit-card" data-id="${c.id}">
+      <div class="credit-card">
         <div class="credit-card-top">
           <div class="credit-card-amount">${formatMoney(debt)}</div>
           <span class="credit-card-status">Активен</span>
@@ -284,26 +332,35 @@ async function renderDebts() {
   }).join('');
 }
 
-// ---------- Закрытие кредита ----------
+// ---------- Закрытие ----------
 async function closeCredit(id) {
   if (!confirm('Закрыть этот кредит?\nОн переместится в историю.')) return;
-
   const credits = await getAllCredits();
   const credit = credits.find(c => c.id === id);
-  if (credit) {
-    credit.status = 'closed';
-    credit.closedAt = new Date().toISOString();
-    credit.updatedAt = new Date().toISOString();
-    const { debt } = calculateDebt(credit.amount, credit.rate, credit.startDate);
-    credit.closedDebt = debt;
-    await saveCredit(credit);
-    showToast('💔 Кредит закрыт');
-    await renderDebts();
-    await updateHomeScreen();
-  }
+  if (!credit) return;
+
+  credit.status = 'closed';
+  credit.closedAt = new Date().toISOString();
+  credit.updatedAt = new Date().toISOString();
+  const { debt } = calculateDebt(credit.amount, credit.rate, credit.startDate);
+  credit.closedDebt = debt;
+
+  await saveCreditLocal(credit);
+  try {
+    await api('PUT', `/api/credits/${id}`, {
+      status: 'closed',
+      closedAt: credit.closedAt,
+      closedDebt: credit.closedDebt,
+      updatedAt: credit.updatedAt
+    });
+  } catch {}
+
+  showToast('💔 Кредит закрыт');
+  await renderDebts();
+  await updateHomeScreen();
 }
 
-// ---------- История + фильтры ----------
+// ---------- История ----------
 document.querySelectorAll('.filter-tab').forEach(tab => {
   tab.addEventListener('click', () => {
     document.querySelectorAll('.filter-tab').forEach(t => t.classList.remove('active'));
@@ -317,24 +374,14 @@ async function renderHistory() {
   const container = document.getElementById('history-list');
   let credits = await getAllCredits();
 
-  if (currentHistoryFilter === 'active') {
-    credits = credits.filter(c => c.status === 'active');
-  } else if (currentHistoryFilter === 'closed') {
-    credits = credits.filter(c => c.status === 'closed');
-  }
+  if (currentHistoryFilter === 'active') credits = credits.filter(c => c.status === 'active');
+  else if (currentHistoryFilter === 'closed') credits = credits.filter(c => c.status === 'closed');
 
   credits.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
   if (credits.length === 0) {
-    const messages = {
-      all: '🎀 История пока пуста',
-      active: 'Нет активных кредитов',
-      closed: 'Нет закрытых кредитов'
-    };
-    container.innerHTML = `
-      <div class="empty-state">
-        <p>${messages[currentHistoryFilter]}</p>
-      </div>`;
+    const messages = { all: '🎀 История пока пуста', active: 'Нет активных кредитов', closed: 'Нет закрытых кредитов' };
+    container.innerHTML = `<div class="empty-state"><p>${messages[currentHistoryFilter]}</p></div>`;
     return;
   }
 
@@ -343,14 +390,11 @@ async function renderHistory() {
     const { days, debt } = calculateDebt(c.amount, c.rate, c.startDate);
     const displayDebt = isClosed && c.closedDebt ? c.closedDebt : debt;
     const overpay = Math.round((displayDebt - c.amount) * 100) / 100;
-
     return `
       <div class="credit-card">
         <div class="credit-card-top">
           <div class="credit-card-amount">${formatMoney(displayDebt)}</div>
-          <span class="credit-card-status ${isClosed ? 'closed' : ''}">
-            ${isClosed ? 'Закрыт' : 'Активен'}
-          </span>
+          <span class="credit-card-status ${isClosed ? 'closed' : ''}">${isClosed ? 'Закрыт' : 'Активен'}</span>
         </div>
         <div class="credit-card-details">
           <div>💰 Сумма: ${formatMoney(c.amount)}</div>
@@ -360,9 +404,7 @@ async function renderHistory() {
           ${isClosed ? `<div>✅ Закрыт: ${formatDate(c.closedAt)}</div>` : ''}
         </div>
         <div class="credit-card-actions">
-          ${!isClosed ? `
-            <button class="btn-close" onclick="closeCredit('${c.id}')">Закрыть</button>
-          ` : ''}
+          ${!isClosed ? `<button class="btn-close" onclick="closeCredit('${c.id}')">Закрыть</button>` : ''}
           <button class="btn-delete" onclick="deleteCredit('${c.id}')">Удалить</button>
         </div>
       </div>`;
@@ -371,8 +413,8 @@ async function renderHistory() {
 
 async function deleteCredit(id) {
   if (!confirm('Удалить этот кредит навсегда?\nЭто действие нельзя отменить.')) return;
-
-  await deleteCreditById(id);
+  await deleteCreditLocal(id);
+  try { await api('DELETE', `/api/credits/${id}`); } catch {}
   showToast('🗑 Кредит удалён');
   await renderHistory();
   await updateHomeScreen();
@@ -380,8 +422,14 @@ async function deleteCredit(id) {
 }
 
 // ---------- Настройки ----------
-document.getElementById('btn-sync')?.addEventListener('click', () => {
-  showToast('🔄 Синхронизация появится на Этапе 6');
+document.getElementById('btn-sync')?.addEventListener('click', async () => {
+  try {
+    await loadCreditsFromServer();
+    await updateHomeScreen();
+    showToast('🔄 Данные синхронизированы');
+  } catch {
+    showToast('Нет соединения с сервером');
+  }
 });
 
 document.getElementById('btn-export')?.addEventListener('click', async () => {
@@ -399,18 +447,17 @@ document.getElementById('btn-export')?.addEventListener('click', async () => {
 document.getElementById('import-file')?.addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
-
   const reader = new FileReader();
   reader.onload = async (event) => {
     try {
       const data = JSON.parse(event.target.result);
-      if (!Array.isArray(data)) throw new Error('Неверный формат');
-
+      if (!Array.isArray(data)) throw new Error();
       for (const credit of data) {
-        await saveCredit(credit);
+        await saveCreditLocal(credit);
+        try { await api('POST', '/api/credits', credit); } catch {}
       }
       await updateHomeScreen();
-      showToast('📥 Данные успешно импортированы');
+      showToast('📥 Данные импортированы');
     } catch {
       showToast('Ошибка: неверный файл');
     }
@@ -422,23 +469,20 @@ document.getElementById('import-file')?.addEventListener('change', async (e) => 
 document.getElementById('btn-clear-history')?.addEventListener('click', async () => {
   const credits = await getAllCredits();
   const closed = credits.filter(c => c.status === 'closed');
-  if (closed.length === 0) {
-    showToast('Нет закрытых кредитов для удаления');
-    return;
+  if (closed.length === 0) { showToast('Нет закрытых кредитов'); return; }
+  if (!confirm(`Удалить все закрытые кредиты (${closed.length} шт.)?`)) return;
+  for (const c of closed) {
+    await deleteCreditLocal(c.id);
+    try { await api('DELETE', `/api/credits/${c.id}`); } catch {}
   }
-  if (!confirm(`Удалить все закрытые кредиты (${closed.length} шт.)?\nЭто действие нельзя отменить.`)) return;
-
-  await clearClosedCredits();
-  showToast('🗑 История закрытых очищена');
+  showToast('🗑 История очищена');
   await renderHistory();
 });
 
 // ---------- Service Worker ----------
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js')
-      .then(() => console.log('SW зарегистрирован'))
-      .catch(err => console.log('SW ошибка:', err));
+    navigator.serviceWorker.register('sw.js').catch(() => {});
   });
 }
 
@@ -446,13 +490,31 @@ if ('serviceWorker' in navigator) {
 async function init() {
   try {
     await openDB();
-    await migrateFromLocalStorage();
-    await updateHomeScreen();
+
+    const token = getToken();
+    const savedUser = localStorage.getItem(USER_KEY);
+
+    if (token && savedUser) {
+      currentUser = JSON.parse(savedUser);
+      // Проверяем токен
+      try {
+        await api('GET', '/api/me');
+        await loadCreditsFromServer();
+        showApp();
+      } catch {
+        // Токен невалиден — остаёмся на экране входа, но локальные данные есть
+        localStorage.removeItem(TOKEN_KEY);
+        showAuth();
+      }
+    } else {
+      showAuth();
+    }
+
     console.log('%cDORA CREDIT ♡', 'color: #EAA4B8; font-size: 20px; font-weight: bold;');
-    console.log('%cЭтап 4: IndexedDB + офлайн ✨', 'color: #FFD1DC;');
+    console.log('%cЭтап 5: Авторизация + сервер ✨', 'color: #FFD1DC;');
   } catch (err) {
-    console.error('Ошибка инициализации:', err);
-    showToast('Ошибка загрузки данных');
+    console.error(err);
+    showToast('Ошибка загрузки');
   }
 }
 

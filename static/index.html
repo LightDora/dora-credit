@@ -18,20 +18,59 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <!-- Фоновый слой -->
   <div class="bg-layer"></div>
   <div class="bg-overlay"></div>
 
-  <!-- Основное приложение -->
   <div id="app">
-    <!-- ========== ГЛАВНЫЙ ЭКРАН ========== -->
-    <section id="screen-home" class="screen active">
+    <!-- ========== ЭКРАН АВТОРИЗАЦИИ ========== -->
+    <section id="screen-auth" class="screen active">
       <header class="header">
         <h1 class="logo">DORA CREDIT <span class="heart">♡</span></h1>
         <p class="tagline">POWER • YOUR MONEY, YOUR RULES</p>
       </header>
 
-      <!-- Главная карточка задолженности -->
+      <div class="form-card auth-card">
+        <div class="auth-tabs">
+          <button class="auth-tab active" data-auth="login">Вход</button>
+          <button class="auth-tab" data-auth="register">Регистрация</button>
+        </div>
+
+        <div id="auth-login">
+          <div class="form-group">
+            <label for="login-username">Логин</label>
+            <input type="text" id="login-username" placeholder="Твой логин" autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label for="login-password">Пароль</label>
+            <input type="password" id="login-password" placeholder="Пароль" autocomplete="current-password" />
+          </div>
+          <button class="primary-btn" id="btn-login">Войти 💕</button>
+        </div>
+
+        <div id="auth-register" class="hidden">
+          <div class="form-group">
+            <label for="reg-username">Логин</label>
+            <input type="text" id="reg-username" placeholder="Придумай логин" autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label for="reg-password">Пароль</label>
+            <input type="password" id="reg-password" placeholder="Придумай пароль" autocomplete="new-password" />
+          </div>
+          <button class="primary-btn" id="btn-register">Создать аккаунт ✨</button>
+        </div>
+
+        <p class="auth-hint">Данные хранятся локально и на сервере. Можно работать и без интернета.</p>
+      </div>
+    </section>
+
+    <!-- ========== ГЛАВНЫЙ ЭКРАН ========== -->
+    <section id="screen-home" class="screen">
+      <header class="header">
+        <h1 class="logo">DORA CREDIT <span class="heart">♡</span></h1>
+        <p class="tagline">POWER • YOUR MONEY, YOUR RULES</p>
+        <p class="user-badge" id="user-badge"></p>
+      </header>
+
       <div class="main-card">
         <div class="main-card-header">
           <span class="main-card-label">Общая задолженность</span>
@@ -43,7 +82,6 @@
         </div>
       </div>
 
-      <!-- Кнопки меню -->
       <nav class="menu-grid">
         <button class="menu-btn" data-screen="create">
           <span class="menu-emoji">🌸</span>
@@ -110,7 +148,6 @@
       </div>
 
       <div id="debts-list" class="cards-list">
-        <!-- Карточки кредитов будут добавляться сюда -->
         <div class="empty-state">
           <p>🌸 Пока нет активных кредитов</p>
           <p class="empty-hint">Нажми «Взять денежки», чтобы добавить первый</p>
@@ -165,17 +202,20 @@
           <span>Очистить закрытые</span>
           <button class="danger-btn" id="btn-clear-history">🗑 Удалить историю</button>
         </div>
+        <div class="settings-item danger">
+          <span>Выйти из аккаунта</span>
+          <button class="danger-btn" id="btn-logout">🚪 Выйти</button>
+        </div>
       </div>
 
       <div class="about-card">
         <p><strong>DORA CREDIT ♡</strong></p>
-        <p>Версия 1.0 • Этап 1</p>
+        <p>Версия 1.0 • Этап 5</p>
         <p class="small">POWER • YOUR MONEY, YOUR RULES</p>
       </div>
     </section>
   </div>
 
-  <!-- Тосты / уведомления -->
   <div id="toast" class="toast hidden"></div>
 
   <script src="app.js"></script>
