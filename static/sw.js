@@ -1,6 +1,6 @@
-/* DORA CREDIT ♡ — Service Worker (Этап 1) */
+/* DORA CREDIT ♡ — Service Worker (Этап 4) */
 
-const CACHE_NAME = 'dora-credit-v1';
+const CACHE_NAME = 'dora-credit-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -8,10 +8,12 @@ const ASSETS = [
   './app.js',
   './manifest.webmanifest',
   './fonts/dora-font.ttf',
-  './images/background.jpg'
+  './images/background.jpg',
+  './images/icon-192.png',
+  './images/icon-512.png'
 ];
 
-// Установка — кэшируем основные ресурсы
+// Установка
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
@@ -32,9 +34,8 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Запросы — сначала кэш, потом сеть
+// Стратегия: Cache First, потом сеть
 self.addEventListener('fetch', (event) => {
-  // Только GET и same-origin
   if (event.request.method !== 'GET') return;
 
   event.respondWith(
@@ -44,7 +45,6 @@ self.addEventListener('fetch', (event) => {
 
         return fetch(event.request)
           .then(response => {
-            // Кэшируем успешные ответы
             if (response && response.status === 200 && response.type === 'basic') {
               const clone = response.clone();
               caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
@@ -52,7 +52,6 @@ self.addEventListener('fetch', (event) => {
             return response;
           })
           .catch(() => {
-            // Если офлайн и нет в кэше — можно вернуть fallback
             if (event.request.destination === 'document') {
               return caches.match('./index.html');
             }
