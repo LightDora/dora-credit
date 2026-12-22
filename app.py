@@ -1,17 +1,17 @@
 """
-DORA CREDIT ♡ — Сервер (Этапы 5–8)
-Авторизация + SQLite + двусторонняя синхронизация
+DORA CREDIT ♡ — Сервер (финальная версия)
 """
 
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 from datetime import datetime, timedelta, timezone
+from typing import Optional, List, Any
 import sqlite3
 import os
 import uuid
@@ -59,7 +59,6 @@ def init_db():
             FOREIGN KEY (user_id) REFERENCES users(id)
         )
     """)
-    # На случай старой базы без колонки deleted
     try:
         c.execute("ALTER TABLE credits ADD COLUMN deleted INTEGER DEFAULT 0")
     except Exception:
@@ -81,16 +80,19 @@ class CreditItem(BaseModel):
     id: str
     amount: float
     rate: float
-    startDate: str
+    startDate: str = ""
     status: str = "active"
-    createdAt: str
-    updatedAt: str
-    closedAt: str | None = None
-    closedDebt: float | None = None
+    createdAt: str = ""
+    updatedAt: str = ""
+    closedAt: Optional[str] = None
+    closedDebt: Optional[float] = None
     deleted: bool = False
 
+    class Config:
+        extra = "ignore"
+
 class SyncRequest(BaseModel):
-    credits: list[CreditItem]
+    credits: List[Any] = []
 
 def hash_password(password: str) -> str:
     return pwd_context.hash(password)
@@ -121,12 +123,27 @@ def row_to_credit(r):
         "amount": r["amount"],
         "rate": r["rate"],
         "startDate": r["start_date"],
-        "status": r["status"],
+        "status": r["status"] or "active",
         "createdAt": r["created_at"],
         "updatedAt": r["updated_at"],
         "closedAt": r["closed_at"],
         "closedDebt": r["closed_debt"],
-        "deleted": bool(r["deleted"]) if "deleted" in r.keys() else False,
+        "deleted": bool(r["deleted"]) if r["deleted"] is not None else False,
+    }
+
+def normalize_credit(raw: dict) -> dict:
+    """Приводит любой формат кредита к единому виду"""
+    return {
+        "id": str(raw.get("id") or uuid.uuid4()),
+        "amount": float(raw.get("amount") or 0),
+        "rate": float(raw.get("rate") or 0),
+        "startDate": raw.get("startDate") or raw.get("start_date") or "",
+        "status": raw.get("status") or "active",
+        "createdAt": raw.get("createdAt") or raw.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        "updatedAt": raw.get("updatedAt") or raw.get("updated_at") or datetime.now(timezone.utc).isoformat(),
+        "closedAt": raw.get("closedAt") or raw.get("closed_at"),
+        "closedDebt": raw.get("closedDebt") if raw.get("closedDebt") is not None else raw.get("closed_debt"),
+        "deleted": bool(raw.get("deleted", False)),
     }
 
 @app.post("/api/register")
@@ -170,14 +187,15 @@ def me(user=Depends(get_current_user)):
 def get_credits(user=Depends(get_current_user)):
     conn = get_db()
     rows = conn.execute(
-        "SELECT * FROM credits WHERE user_id = ? AND deleted = 0 ORDER BY created_at DESC",
+        "SELECT * FROM credits WHERE user_id = ? AND (deleted = 0 OR deleted IS NULL) ORDER BY created_at DESC",
         (user["id"],)
     ).fetchall()
     conn.close()
     return [row_to_credit(r) for r in rows]
 
 @app.post("/api/credits")
-def upsert_credit(data: CreditItem, user=Depends(get_current_user)):
+def upsert_credit(data: dict, user=Depends(get_current_user)):
+    item = normalize_credit(data)
     conn = get_db()
     c = conn.cursor()
     c.execute("""
@@ -185,13 +203,13 @@ def upsert_credit(data: CreditItem, user=Depends(get_current_user)):
         (id, user_id, amount, rate, start_date, status, created_at, updated_at, closed_at, closed_debt, deleted)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
-        data.id, user["id"], data.amount, data.rate, data.startDate,
-        data.status, data.createdAt, data.updatedAt,
-        data.closedAt, data.closedDebt, 1 if data.deleted else 0
+        item["id"], user["id"], item["amount"], item["rate"], item["startDate"],
+        item["status"], item["createdAt"], item["updatedAt"],
+        item["closedAt"], item["closedDebt"], 1 if item["deleted"] else 0
     ))
     conn.commit()
     conn.close()
-    return {"ok": True, "id": data.id}
+    return {"ok": True, "id": item["id"]}
 
 @app.delete("/api/credits/{credit_id}")
 def soft_delete_credit(credit_id: str, user=Depends(get_current_user)):
@@ -199,67 +217,67 @@ def soft_delete_credit(credit_id: str, user=Depends(get_current_user)):
     c = conn.cursor()
     now = datetime.now(timezone.utc).isoformat()
     c.execute("""
-        UPDATE credits SET deleted = 1, updated_at = ?, status = 'closed'
+        UPDATE credits SET deleted = 1, updated_at = ?
         WHERE id = ? AND user_id = ?
     """, (now, credit_id, user["id"]))
-    if c.rowcount == 0:
-        conn.close()
-        raise HTTPException(404, "Кредит не найден")
     conn.commit()
     conn.close()
     return {"ok": True}
 
 @app.post("/api/sync")
-def sync_credits(data: SyncRequest, user=Depends(get_current_user)):
-    """
-    Двусторонняя синхронизация.
-    Клиент присылает свои кредиты.
-    Сервер мержит по updatedAt (last-write-wins) и возвращает полное актуальное состояние.
-    """
+async def sync_credits(request: Request, user=Depends(get_current_user)):
+    """Двусторонняя синхронизация"""
+    try:
+        body = await request.json()
+        client_credits = body.get("credits") or []
+    except Exception:
+        client_credits = []
+
     conn = get_db()
     c = conn.cursor()
 
-    # Текущее состояние на сервере
     server_rows = c.execute(
         "SELECT * FROM credits WHERE user_id = ?", (user["id"],)
     ).fetchall()
     server_map = {r["id"]: dict(r) for r in server_rows}
 
-    for item in data.credits:
-        existing = server_map.get(item.id)
+    for raw in client_credits:
+        try:
+            item = normalize_credit(raw if isinstance(raw, dict) else {})
+        except Exception:
+            continue
+
+        existing = server_map.get(item["id"])
         if not existing:
-            # Новая запись с клиента
             c.execute("""
                 INSERT INTO credits
                 (id, user_id, amount, rate, start_date, status, created_at, updated_at, closed_at, closed_debt, deleted)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                item.id, user["id"], item.amount, item.rate, item.startDate,
-                item.status, item.createdAt, item.updatedAt,
-                item.closedAt, item.closedDebt, 1 if item.deleted else 0
+                item["id"], user["id"], item["amount"], item["rate"], item["startDate"],
+                item["status"], item["createdAt"], item["updatedAt"],
+                item["closedAt"], item["closedDebt"], 1 if item["deleted"] else 0
             ))
         else:
-            # Конфликт — берём ту, у которой updatedAt новее
-            server_updated = existing["updated_at"] or ""
-            client_updated = item.updatedAt or ""
-            if client_updated > server_updated:
+            server_updated = existing.get("updated_at") or ""
+            client_updated = item["updatedAt"] or ""
+            if client_updated >= server_updated:
                 c.execute("""
                     UPDATE credits SET
                         amount=?, rate=?, start_date=?, status=?,
                         updated_at=?, closed_at=?, closed_debt=?, deleted=?
                     WHERE id=? AND user_id=?
                 """, (
-                    item.amount, item.rate, item.startDate, item.status,
-                    item.updatedAt, item.closedAt, item.closedDebt,
-                    1 if item.deleted else 0,
-                    item.id, user["id"]
+                    item["amount"], item["rate"], item["startDate"], item["status"],
+                    item["updatedAt"], item["closedAt"], item["closedDebt"],
+                    1 if item["deleted"] else 0,
+                    item["id"], user["id"]
                 ))
 
     conn.commit()
 
-    # Возвращаем полное актуальное состояние (без удалённых)
     rows = c.execute(
-        "SELECT * FROM credits WHERE user_id = ? AND deleted = 0 ORDER BY created_at DESC",
+        "SELECT * FROM credits WHERE user_id = ? AND (deleted = 0 OR deleted IS NULL) ORDER BY created_at DESC",
         (user["id"],)
     ).fetchall()
     conn.close()
@@ -275,6 +293,9 @@ async def root():
 
 @app.get("/{file_path:path}")
 async def serve_static(file_path: str):
+    # Не перехватываем API
+    if file_path.startswith("api/"):
+        raise HTTPException(404)
     full_path = os.path.join(STATIC_DIR, file_path)
     if os.path.isfile(full_path):
         return FileResponse(full_path)

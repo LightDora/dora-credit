@@ -100,7 +100,7 @@ async function syncWithServer(silent = false) {
     return true;
   } catch (err) {
     console.warn('Sync error:', err);
-    if (!silent) showToast('Ошибка синхронизации');
+    if (!silent) showToast('Ошибка: ' + (err.message || 'синхронизация'));
     return false;
   }
 }
